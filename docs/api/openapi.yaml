@@ -1,0 +1,59 @@
+openapi: 3.1.0
+info:
+  title: C-Learn Quest API
+  version: 0.1.0
+  description: >
+    Cloud backend API for C-Learn Quest (Standards 5-10 C programming learning platform).
+    Enforces server-authoritative lesson-to-offline unlock gating and idempotent tablet sync.
+servers:
+  - url: http://localhost:4000/api/v1
+paths:
+  /health:
+    get:
+      summary: Service & PostgreSQL health check
+      responses:
+        "200":
+          description: Service is healthy
+  /auth/login:
+    post:
+      summary: Authenticate student or teacher and issue JWT pair
+      responses:
+        "200":
+          description: Access and refresh tokens
+  /curriculum:
+    get:
+      summary: Fetch grade-tiered levels, lessons, and unlock statuses
+      responses:
+        "200":
+          description: Curriculum tree
+  /assessments/{id}/submit:
+    post:
+      summary: Submit online topic test; issues UnlockEntitlement on pass
+      responses:
+        "200":
+          description: Graded attempt and unlock status
+  /sync/pull:
+    get:
+      summary: Incremental delta pull for offline tablet (curriculum, unlocks, confirmed XP)
+      parameters:
+        - name: since_seq
+          in: query
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Delta payload and latest server sequence
+  /sync/push:
+    post:
+      summary: Idempotent outbox push of offline tablet activity attempts
+      responses:
+        "200":
+          description: Per-event ack/reject status and updated totals
+  /teacher/students/{studentId}/progress:
+    get:
+      summary: Detailed individual student progress across online & synced offline sessions
+      responses:
+        "200":
+          description: Student progress report
+

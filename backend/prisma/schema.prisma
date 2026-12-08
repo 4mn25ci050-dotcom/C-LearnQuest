@@ -1,0 +1,353 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  STUDENT
+  TEACHER
+  ADMIN
+}
+
+enum ActivityType {
+  QUIZ
+  PUZZLE
+  DEBUG
+  CODE_ARRANGEMENT
+  C_CODING
+}
+
+enum SyncSource {
+  WEB_ONLINE
+  ANDROID_OFFLINE_SYNC
+}
+
+enum DifficultyTier {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  username     String   @unique
+  passwordHash String
+  fullName     String
+  role         UserRole
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  studentProfile StudentProfile?
+  teacherProfile TeacherProfile?
+  teacherClasses Classroom[]     @relation("TeacherClassrooms")
+  assignments    Assignment[]    @relation("TeacherAssignments")
+}
+
+model TeacherProfile {
+  id           String  @id @default(cuid())
+  userId       String  @unique
+  user         User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  schoolName   String?
+  subjectFocus String  @default("C Programming")
+}
+
+model Classroom {
+  id            String           @id @default(cuid())
+  name          String
+  joinCode      String           @unique
+  standardGrade Int
+  teacherId     String
+  teacher       User             @relation("TeacherClassrooms", fields: [teacherId], references: [id])
+  students      StudentProfile[]
+  assignments   Assignment[]
+  createdAt     DateTime         @default(now())
+}
+
+model StudentProfile {
+  id            String     @id @default(cuid())
+  userId        String     @unique
+  user          User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  standardGrade Int
+  classroomId   String?
+  classroom     Classroom? @relation(fields: [classroomId], references: [id])
+  avatarEmoji   String     @default("🦊")
+  totalXp       Int        @default(0)
+  coins         Int        @default(0)
+  currentLevel  Int        @default(1)
+  streakDays    Int        @default(0)
+  lastActiveAt  DateTime?
+  lastSyncedAt  DateTime?
+
+  topicTestAttempts      TopicTestAttempt[]
+  unlocks                UnlockEntitlement[]
+  activityAttempts       ActivityAttempt[]
+  codingSubmissions      CodingSubmission[]
+  xpLedger               XpLedger[]
+  badges                 StudentBadge[]
+  assignmentSubmissions  AssignmentSubmission[]
+  dailyChallengeAttempts DailyChallengeAttempt[]
+  syncCursor             SyncCursor?
+  offlineSyncRecords     OfflineSyncRecord[]
+}
+
+model GradeTrack {
+  id            String   @id @default(cuid())
+  standardGrade Int      @unique
+  title         String
+  tierName      String
+  accentColor   String   @default("#4f46e5")
+  levels        Level[]
+}
+
+model Level {
+  id           String     @id @default(cuid())
+  gradeTrackId String
+  gradeTrack   GradeTrack @relation(fields: [gradeTrackId], references: [id], onDelete: Cascade)
+  orderIndex   Int
+  title        String
+  description  String
+  icon         String     @default("📘")
+  lessons      Lesson[]
+
+  @@unique([gradeTrackId, orderIndex])
+}
+
+model Lesson {
+  id               String         @id @default(cuid())
+  levelId          String
+  level            Level          @relation(fields: [levelId], references: [id], onDelete: Cascade)
+  orderIndex       Int
+  title            String
+  summary          String
+  difficulty       DifficultyTier @default(BEGINNER)
+  estimatedMinutes Int            @default(15)
+  videoUrl         String?
+  notesMarkdown    String
+  examplesJson     Json           @default("[]")
+  keyTakeawaysJson Json           @default("[]")
+  xpReward         Int            @default(50)
+  coinReward       Int            @default(20)
+  syncSeq          Int            @default(1)
+
+  topicTest   TopicTest?
+  activities  Activity[]
+  unlocks     UnlockEntitlement[]
+  assignments Assignment[]
+
+  @@unique([levelId, orderIndex])
+}
+
+model TopicTest {
+  id          String             @id @default(cuid())
+  lessonId    String             @unique
+  lesson      Lesson             @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  title       String
+  passPercent Int                @default(70)
+  questions   Json
+  attempts    TopicTestAttempt[]
+}
+
+model TopicTestAttempt {
+  id           String         @id @default(cuid())
+  studentId    String
+  student      StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  topicTestId  String
+  topicTest    TopicTest      @relation(fields: [topicTestId], references: [id], onDelete: Cascade)
+  answers      Json
+  scorePercent Int
+  passed       Boolean
+  submittedAt  DateTime       @default(now())
+}
+
+model UnlockEntitlement {
+  id              String         @id @default(cuid())
+  studentId       String
+  student         StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  lessonId        String
+  lesson          Lesson         @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  sourceAttemptId String
+  unlockedAt      DateTime       @default(now())
+  syncSeq         Int
+
+  @@unique([studentId, lessonId])
+  @@index([studentId, syncSeq])
+}
+
+model Activity {
+  id          String       @id @default(cuid())
+  lessonId    String
+  lesson      Lesson       @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  orderIndex  Int
+  type        ActivityType
+  title       String
+  prompt      String
+  payloadJson Json
+  xpReward    Int          @default(25)
+  coinReward  Int          @default(10)
+  syncSeq     Int          @default(1)
+
+  attempts          ActivityAttempt[]
+  codingSubmissions CodingSubmission[]
+}
+
+model ActivityAttempt {
+  id              String         @id @default(cuid())
+  studentId       String
+  student         StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  activityId      String
+  activity        Activity       @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  clientEventId   String?
+  deviceId        String?
+  source          SyncSource
+  passed          Boolean
+  scorePercent    Int
+  durationSeconds Int
+  submittedCode   String?
+  answersJson     Json?
+  completedAt     DateTime
+  syncedAt        DateTime       @default(now())
+
+  @@unique([studentId, clientEventId])
+  @@index([studentId, activityId])
+}
+
+model CodingSubmission {
+  id            String         @id @default(cuid())
+  studentId     String
+  student       StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  activityId    String
+  activity      Activity       @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  sourceCode    String
+  stdin         String         @default("")
+  compiled      Boolean
+  stdout        String         @default("")
+  stderr        String         @default("")
+  passedTests   Int            @default(0)
+  totalTests    Int            @default(0)
+  passed        Boolean
+  executionMs   Int            @default(0)
+  source        SyncSource
+  submittedAt   DateTime       @default(now())
+}
+
+model Badge {
+  id          String         @id @default(cuid())
+  code        String         @unique
+  title       String
+  description String
+  icon        String
+  xpBonus     Int            @default(50)
+  coinBonus   Int            @default(25)
+  students    StudentBadge[]
+}
+
+model StudentBadge {
+  id        String         @id @default(cuid())
+  studentId String
+  student   StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  badgeId   String
+  badge     Badge          @relation(fields: [badgeId], references: [id], onDelete: Cascade)
+  earnedAt  DateTime       @default(now())
+
+  @@unique([studentId, badgeId])
+}
+
+model XpLedger {
+  id         String         @id @default(cuid())
+  studentId  String
+  student    StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  deltaXp    Int
+  deltaCoins Int            @default(0)
+  reason     String
+  refId      String
+  createdAt  DateTime       @default(now())
+
+  @@unique([studentId, reason, refId])
+}
+
+model Assignment {
+  id           String                 @id @default(cuid())
+  classroomId  String
+  classroom    Classroom              @relation(fields: [classroomId], references: [id], onDelete: Cascade)
+  lessonId     String
+  lesson       Lesson                 @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  teacherId    String
+  teacher      User                   @relation("TeacherAssignments", fields: [teacherId], references: [id])
+  title        String
+  instructions String
+  dueDate      DateTime
+  bonusXp      Int                    @default(50)
+  createdAt    DateTime               @default(now())
+  submissions  AssignmentSubmission[]
+}
+
+model AssignmentSubmission {
+  id           String         @id @default(cuid())
+  assignmentId String
+  assignment   Assignment     @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  studentId    String
+  student      StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  completed    Boolean        @default(false)
+  scorePercent Int            @default(0)
+  completedAt  DateTime?
+
+  @@unique([assignmentId, studentId])
+}
+
+model DailyChallenge {
+  id             String                  @id @default(cuid())
+  dateKey        String                  @unique
+  title          String
+  prompt         String
+  standardGrade  Int
+  type           ActivityType
+  payloadJson    Json
+  xpReward       Int                     @default(40)
+  coinReward     Int                     @default(20)
+  attempts       DailyChallengeAttempt[]
+}
+
+model DailyChallengeAttempt {
+  id               String         @id @default(cuid())
+  dailyChallengeId String
+  dailyChallenge   DailyChallenge @relation(fields: [dailyChallengeId], references: [id], onDelete: Cascade)
+  studentId        String
+  student          StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  passed           Boolean
+  scorePercent     Int            @default(0)
+  submittedCode    String?
+  selectedIndex    Int?
+  source           SyncSource     @default(WEB_ONLINE)
+  clientEventId    String?
+  submittedAt      DateTime       @default(now())
+  syncedAt         DateTime?
+
+  @@unique([dailyChallengeId, studentId])
+}
+
+model SyncCursor {
+  id            String         @id @default(cuid())
+  studentId     String         @unique
+  student       StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  lastPulledSeq Int            @default(0)
+  updatedAt     DateTime       @updatedAt
+}
+
+model OfflineSyncRecord {
+  id            String         @id @default(cuid())
+  studentId     String
+  student       StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  deviceId      String
+  clientEventId String
+  status        String
+  xpAwarded     Int            @default(0)
+  coinsAwarded  Int            @default(0)
+  syncedAt      DateTime       @default(now())
+
+  @@unique([studentId, clientEventId])
+}

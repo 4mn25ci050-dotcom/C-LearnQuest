@@ -1,0 +1,83 @@
+# Node & Web
+node_modules/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+coverage/
+playwright-report/
+test-results/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.aab
+*.iml
+.idea/
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log
+
+
+# Private files
+.env
+.env.*
+!.env.example
+!.env.*.example
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+
+# Databases
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+
+# Backups
+backups/
+**/backups/
+*.backup
+*.backup-*
+
+# Signing keys
+*.jks
+*.keystore
+*.pem
+*.p12
+*.pfx
+key.properties
+
+# Build outputs and dependencies
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+build/
+**/build/
+android/.gradle/
+android/local.properties
+*.apk
+*.aab
+
+# Additional temporary files
+*.before-*
+*.bak
+*.orig
+backend/check-*.ts
+backend/check-*.py
+backend/inspect-*.py
+
+
+backend/create-offline-test.ts

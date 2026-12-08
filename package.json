@@ -1,0 +1,13 @@
+{
+  "name": "c-learn-quest-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "dev:backend": "pnpm --filter @clearnquest/backend dev",
+    "dev:web": "pnpm --filter @clearnquest/web dev",
+    "start:backend": "pnpm --filter @clearnquest/backend start"
+  }
+}
