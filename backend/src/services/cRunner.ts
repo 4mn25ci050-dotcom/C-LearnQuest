@@ -1,7 +1,10 @@
-import { execFile } from "node:child_process";
+
 import type { CodeTestCase, RunCCodeResponse } from "@clearnquest/shared-contracts";
 
-const DOCKER_IMAGE = process.env.C_RUNNER_DOCKER_IMAGE ?? "gcc:13.5.0-bookworm";
+const JUDGE0_URL = (
+  process.env.JUDGE0_API_URL ?? "https://ce.judge0.com"
+).replace(/\/+$/, "");
+
 const TIMEOUT_MS = 15000;
 const OUTPUT_LIMIT = 64 * 1024;
 
@@ -23,6 +26,24 @@ interface RunnerResult {
   exitCode: number;
 }
 
+interface Judge0Language {
+  id: number;
+  name: string;
+}
+
+interface Judge0Result {
+  stdout?: string | null;
+  stderr?: string | null;
+  compile_output?: string | null;
+  message?: string | null;
+  status?: {
+    id: number;
+    description: string;
+  };
+}
+
+let cLanguageIdPromise: Promise<number> | undefined;
+
 export function normalizeOutput(raw: string): string {
   return raw
     .replace(/\r\n/g, "\n")
@@ -32,98 +53,136 @@ export function normalizeOutput(raw: string): string {
     .trim();
 }
 
-async function runOneInDocker(code: string, stdin: string): Promise<RunnerResult> {
-  const stdinBase64 = Buffer.from(stdin, "utf8").toString("base64");
+async function getCLanguageId(): Promise<number> {
+  if (!cLanguageIdPromise) {
+    cLanguageIdPromise = (async () => {
+      const response = await fetch(`${JUDGE0_URL}/languages`, {
+        signal: AbortSignal.timeout(5000),
+      });
 
-  const shellScript = [
-    "cat > /tmp/main.c",
-    "gcc -std=c11 -Wall -Wextra /tmp/main.c -o /tmp/main 2>/tmp/compile.err",
-    "compile_status=$?",
-    'if [ "$compile_status" -ne 0 ]; then cat /tmp/compile.err >&2; echo __CLQ_COMPILE_FAILED__ >&2; exit 0; fi',
-    "echo __CLQ_COMPILE_OK__ >&2",
-    'printf "%s" "$CLQ_STDIN_B64" | base64 -d > /tmp/input.txt',
-    "timeout 3s /tmp/main < /tmp/input.txt",
-    "run_status=$?",
-    'echo "__CLQ_RUN_EXIT__${run_status}" >&2',
-    "exit 0",
-  ].join("; ");
+      if (!response.ok) {
+        throw new Error(`Judge0 languages request failed (${response.status}).`);
+      }
 
-  const dockerArgs = [
-    "run", "--rm", "--pull", "never", "-i",
-    "--network", "none",
-    "--memory", "128m",
-    "--memory-swap", "128m",
-    "--cpus", "0.5",
-    "--pids-limit", "32",
-    "--read-only",
-    "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=16m,uid=65534,gid=65534,mode=700",
-    "--user", "65534:65534",
-    "--cap-drop", "ALL",
-    "--security-opt", "no-new-privileges",
-    "--ulimit", "cpu=5:5",
-    "--ulimit", "fsize=1048576:1048576",
-    "--env", `CLQ_STDIN_B64=${stdinBase64}`,
-    DOCKER_IMAGE,
-    "sh", "-lc", shellScript,
-  ];
+      const languages = await response.json() as Judge0Language[];
+      const cLanguage = languages.find((language) =>
+        /^C \(GCC/i.test(language.name)
+      );
 
-  return new Promise((resolve) => {
-    const child = execFile(
-      "docker.exe",
-      dockerArgs,
+      if (!cLanguage) {
+        throw new Error("Judge0 does not currently list a GCC C language.");
+      }
+
+      return cLanguage.id;
+    })().catch((error) => {
+      cLanguageIdPromise = undefined;
+      throw error;
+    });
+  }
+
+  return cLanguageIdPromise;
+}
+
+async function runOneInJudge0(
+  code: string,
+  stdin: string,
+): Promise<RunnerResult> {
+  try {
+    const languageId = await getCLanguageId();
+
+    const submissionResponse = await fetch(
+      `${JUDGE0_URL}/submissions?base64_encoded=false&wait=false`,
       {
-        timeout: TIMEOUT_MS,
-        maxBuffer: OUTPUT_LIMIT,
-        windowsHide: true,
-        encoding: "utf8",
-      },
-      (error, stdout, stderr) => {
-        const rawError = stderr ?? "";
-        const compiled = rawError.includes("__CLQ_COMPILE_OK__");
-        const compilationFailed = rawError.includes("__CLQ_COMPILE_FAILED__");
-        const exitMatch = rawError.match(/__CLQ_RUN_EXIT__(\d+)/);
-
-        const cleanError = rawError
-          .replace(/__CLQ_COMPILE_OK__/g, "")
-          .replace(/__CLQ_COMPILE_FAILED__/g, "")
-          .replace(/__CLQ_RUN_EXIT__\d+/g, "")
-          .trim();
-
-        if (compilationFailed) {
-          resolve({
-            compiled: false,
-            stdout: stdout ?? "",
-            stderr: cleanError,
-            compileError: cleanError || "C compilation failed.",
-            exitCode: 1,
-          });
-          return;
-        }
-
-        if (!compiled) {
-          resolve({
-            compiled: false,
-            stdout: stdout ?? "",
-            stderr: cleanError || error?.message || "Docker could not start the C runner.",
-            compileError: cleanError || "Docker C execution failed.",
-            exitCode: 1,
-          });
-          return;
-        }
-
-        resolve({
-          compiled: true,
-          stdout: stdout ?? "",
-          stderr: cleanError,
-          compileError: null,
-          exitCode: exitMatch ? Number(exitMatch[1]) : 1,
-        });
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_code: code,
+          language_id: languageId,
+          stdin,
+          cpu_time_limit: 2,
+          wall_time_limit: 5,
+          memory_limit: 128000,
+        }),
+        signal: AbortSignal.timeout(5000),
       },
     );
 
-    child.stdin?.on("error", () => undefined);
-    child.stdin?.end(code, "utf8");
-  });
+    if (!submissionResponse.ok) {
+      const detail = (await submissionResponse.text()).slice(0, 1000);
+      throw new Error(`Judge0 submission failed (${submissionResponse.status}): ${detail}`);
+    }
+
+    const submission = await submissionResponse.json() as { token?: string };
+
+    if (!submission.token) {
+      throw new Error("Judge0 did not return a submission token.");
+    }
+
+    const deadline = Date.now() + TIMEOUT_MS;
+    let result: Judge0Result | undefined;
+
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+
+      const resultResponse = await fetch(
+        `${JUDGE0_URL}/submissions/${encodeURIComponent(submission.token)}?base64_encoded=false&fields=stdout,stderr,compile_output,message,status`,
+        { signal: AbortSignal.timeout(5000) },
+      );
+
+      if (!resultResponse.ok) {
+        throw new Error(`Judge0 result request failed (${resultResponse.status}).`);
+      }
+
+      result = await resultResponse.json() as Judge0Result;
+
+      if (result.status && result.status.id > 2) {
+        break;
+      }
+    }
+
+    if (!result?.status || result.status.id <= 2) {
+      return {
+        compiled: false,
+        stdout: "",
+        stderr: "The C runner timed out while waiting for Judge0.",
+        compileError: "Execution service timed out. Please try again.",
+        exitCode: 1,
+      };
+    }
+
+    const compileError = result.compile_output ?? "";
+    const isCompilationError = result.status.id === 6;
+
+    if (isCompilationError) {
+      return {
+        compiled: false,
+        stdout: "",
+        stderr: compileError || result.message || "C compilation failed.",
+        compileError: compileError || result.message || "C compilation failed.",
+        exitCode: 1,
+      };
+    }
+
+    return {
+      compiled: true,
+      stdout: (result.stdout ?? "").slice(0, OUTPUT_LIMIT),
+      stderr: (result.stderr ?? result.message ?? "").slice(0, OUTPUT_LIMIT),
+      compileError: null,
+      exitCode: result.status.id === 3 ? 0 : 1,
+    };
+  } catch (error) {
+    const message = error instanceof Error
+      ? error.message
+      : "Unknown Judge0 error.";
+
+    return {
+      compiled: false,
+      stdout: "",
+      stderr: message,
+      compileError: message,
+      exitCode: 1,
+    };
+  }
 }
 
 export async function runSandboxedCCode(
@@ -174,7 +233,7 @@ export async function runSandboxedCCode(
   const cases = testCases && testCases.length > 0 ? testCases : null;
 
   if (!cases) {
-    const result = await runOneInDocker(code, stdin);
+    const result = await runOneInJudge0(code, stdin);
     return {
       ...result,
       executionMs: Date.now() - start,
@@ -188,7 +247,7 @@ export async function runSandboxedCCode(
   let primaryExitCode = 0;
 
   for (let i = 0; i < cases.length; i++) {
-    const result = await runOneInDocker(code, cases[i].stdin ?? "");
+    const result = await runOneInJudge0(code, cases[i].stdin ?? "");
 
     if (!result.compiled) {
       return {
